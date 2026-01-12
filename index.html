@@ -1,0 +1,891 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cyberpunk Particle System</title>
+    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700&family=Noto+Sans+Devanagari:wght@700&family=Noto+Sans+Kannada:wght@700&display=swap" rel="stylesheet">
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            overflow: hidden;
+            background: #000;
+            font-family: 'Orbitron', monospace;
+        }
+
+        #container {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            z-index: 10;
+            pointer-events: none;
+        }
+
+        #webcam {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            object-fit: contain;
+            transform: scaleX(-1);
+            z-index: -1;
+            background: #000;
+        }
+
+        /* HUD Styles */
+        .hud {
+            position: fixed;
+            color: #00ffff;
+            font-family: 'Orbitron', monospace;
+            font-size: 16px;
+            text-shadow: 0 0 10px #00ffff, 0 0 20px #00ffff, 0 0 30px #00ffff;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 10px 16px;
+            border-radius: 6px;
+            border: 1px solid rgba(0, 255, 255, 0.5);
+            z-index: 100;
+            pointer-events: none;
+        }
+
+        #hud-fps {
+            top: 20px;
+            left: 20px;
+        }
+
+        #hud-particles {
+            top: 20px;
+            right: 20px;
+            text-align: right;
+        }
+
+        #hud-left-hand {
+            bottom: 20px;
+            left: 20px;
+        }
+
+        #hud-right-hand {
+            bottom: 220px;
+            right: 20px;
+            text-align: right;
+        }
+
+
+
+        /* Hidden canvas for text rendering */
+        #textCanvas {
+            display: none;
+        }
+
+        /* Dark vignette overlay for AR look */
+        #vignette {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            background: radial-gradient(ellipse at center,
+                transparent 0%,
+                transparent 30%,
+                rgba(0,0,0,0.4) 60%,
+                rgba(0,0,0,0.8) 100%);
+            z-index: 5;
+        }
+
+        /* Loading screen */
+        #loading {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: #000;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 1000;
+            color: #00ffff;
+            font-family: 'Orbitron', monospace;
+        }
+
+        #loading h1 {
+            font-size: 32px;
+            text-shadow: 0 0 20px #00ffff;
+            margin-bottom: 20px;
+        }
+
+        #loading p {
+            font-size: 16px;
+            opacity: 0.7;
+        }
+
+        .loading-spinner {
+            width: 50px;
+            height: 50px;
+            border: 3px solid transparent;
+            border-top: 3px solid #00ffff;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+            margin-top: 20px;
+        }
+
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body>
+    <div id="loading">
+        <h1>INITIALIZING</h1>
+        <p>Loading Cyberpunk Particle System...</p>
+        <div class="loading-spinner"></div>
+    </div>
+
+    <div id="container"></div>
+    <video id="webcam" autoplay playsinline></video>
+    <div id="vignette"></div>
+    <canvas id="textCanvas"></canvas>
+
+
+    <!-- HUD Elements -->
+    <div class="hud" id="hud-fps">FPS: 0</div>
+    <div class="hud" id="hud-particles">PARTICLES: 50000</div>
+    <div class="hud" id="hud-left-hand">LEFT HAND: --</div>
+    <div class="hud" id="hud-right-hand">RIGHT HAND: --</div>
+
+    <!-- Three.js -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <!-- MediaPipe Hands -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+    <script>
+        // ============================================
+        // CONFIGURATION
+        // ============================================
+        const CONFIG = {
+            particleCount: 50000,
+            particleSize: 3.0,
+            lerpFactor: 0.16,
+            repulsionForce: 0.5,
+            repulsionRadius: 120,
+            fontSize: 140,
+            colors: {
+                neonBlue: 0x00ffff,
+                neonYellow: 0xffff00,
+                neonPink: 0xaa44ff,
+                neonGreen: 0x44ffaa,
+                orange: 0xff2200
+            },
+            texts: {
+                1: 'Hello',
+                2: 'नमस्ते',
+                3: 'ನಮಸ್ಕಾರ',
+                4: 'Goodbye'
+            }
+        };
+
+        // ============================================
+        // GLOBAL STATE
+        // ============================================
+        let scene, camera, renderer, particles, particleGeometry, particleMaterial;
+        let clock;
+        let targetPositions = [];
+        let originalPositions = [];
+        let currentColor = CONFIG.colors.neonBlue;
+        let currentText = CONFIG.texts[1];
+        let hands;
+        let leftHandData = null;
+        let rightHandData = null;
+        let isNebulaMode = false;
+        let isCatchMode = false;
+        let isBasketballMode = false;
+        let basketballRotation = 0;
+        let nebulaPositions = [];
+        let basketballPositions = [];
+        let frameCount = 0;
+        let lastTime = performance.now();
+        let fps = 0;
+
+        // ============================================
+        // TEXT TO PARTICLE COORDINATES
+        // ============================================
+        function getTextCoordinates(text) {
+            const canvas = document.getElementById('textCanvas');
+            const ctx = canvas.getContext('2d');
+
+            // Use fixed size for consistent text rendering
+            const canvasWidth = 1800;
+            const canvasHeight = 500;
+            canvas.width = canvasWidth;
+            canvas.height = canvasHeight;
+
+            // Clear canvas with black
+            ctx.fillStyle = '#000000';
+            ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+
+            // Draw text - use system fonts as fallback to ensure rendering
+            ctx.font = `bold ${CONFIG.fontSize}px "Orbitron", "Arial Black", "Impact", sans-serif`;
+            ctx.fillStyle = '#ffffff';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+
+            // Handle Devanagari characters
+            if (/[\u0900-\u097F]/.test(text)) {
+                ctx.font = `bold ${CONFIG.fontSize}px "Noto Sans Devanagari", "Mangal", "Kokila", "Arial Unicode MS", sans-serif`;
+            }
+            // Handle Kannada characters
+            if (/[\u0C80-\u0CFF]/.test(text)) {
+                ctx.font = `bold ${CONFIG.fontSize}px "Noto Sans Kannada", "Tunga", "Arial Unicode MS", sans-serif`;
+            }
+
+            ctx.fillText(text, canvasWidth / 2, canvasHeight / 2);
+
+            const imageData = ctx.getImageData(0, 0, canvasWidth, canvasHeight);
+            const pixels = imageData.data;
+            const coordinates = [];
+
+            // Sample ALL pixels first to get total count
+            const allCoords = [];
+            for (let y = 0; y < canvasHeight; y++) {
+                for (let x = 0; x < canvasWidth; x++) {
+                    const i = (y * canvasWidth + x) * 4;
+                    if (pixels[i] > 128) {
+                        allCoords.push({
+                            x: (x - canvasWidth / 2) * 1.3,
+                            y: -(y - canvasHeight / 2) * 1.3,
+                            z: (Math.random() - 0.5) * 5
+                        });
+                    }
+                }
+            }
+
+            // Downsample to target count if we have too many
+            const targetCount = CONFIG.particleCount;
+            if (allCoords.length > targetCount) {
+                const step = allCoords.length / targetCount;
+                for (let i = 0; i < targetCount; i++) {
+                    coordinates.push(allCoords[Math.floor(i * step)]);
+                }
+            } else {
+                coordinates.push(...allCoords);
+            }
+
+            console.log(`Text "${text}" generated ${coordinates.length} coordinates`);
+            return coordinates;
+        }
+
+        // ============================================
+        // FIBONACCI SPHERE (for basketball)
+        // ============================================
+        function fibonacciSphere(samples, radius) {
+            const points = [];
+            const phi = Math.PI * (3 - Math.sqrt(5)); // Golden angle
+
+            for (let i = 0; i < samples; i++) {
+                const y = 1 - (i / (samples - 1)) * 2;
+                const radiusAtY = Math.sqrt(1 - y * y);
+                const theta = phi * i;
+
+                points.push({
+                    x: Math.cos(theta) * radiusAtY * radius,
+                    y: y * radius,
+                    z: Math.sin(theta) * radiusAtY * radius
+                });
+            }
+
+            return points;
+        }
+
+        // ============================================
+        // GENERATE NEBULA POSITIONS
+        // ============================================
+        function generateNebulaPositions() {
+            const positions = [];
+            const spread = 450;
+
+            for (let i = 0; i < CONFIG.particleCount; i++) {
+                positions.push({
+                    x: (Math.random() - 0.5) * spread * 2,
+                    y: (Math.random() - 0.5) * spread * 2,
+                    z: (Math.random() - 0.5) * spread * 0.8
+                });
+            }
+
+            return positions;
+        }
+
+        // ============================================
+        // THREE.JS SETUP
+        // ============================================
+        function initThree() {
+            scene = new THREE.Scene();
+            clock = new THREE.Clock();
+
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 3000);
+            camera.position.z = 750;
+
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            renderer.setClearColor(0x000000, 0); // Transparent background
+            document.getElementById('container').appendChild(renderer.domElement);
+
+            // Create particles
+            createParticles();
+
+            // Generate nebula positions
+            nebulaPositions = generateNebulaPositions();
+
+            // Handle resize
+            window.addEventListener('resize', onWindowResize);
+        }
+
+
+        // ============================================
+        // CREATE PARTICLE SYSTEM
+        // ============================================
+        function createParticles() {
+            particleGeometry = new THREE.BufferGeometry();
+
+            const positions = new Float32Array(CONFIG.particleCount * 3);
+            const colors = new Float32Array(CONFIG.particleCount * 3);
+            const sizes = new Float32Array(CONFIG.particleCount);
+
+            // Initialize random positions - spread them out
+            for (let i = 0; i < CONFIG.particleCount; i++) {
+                const i3 = i * 3;
+                positions[i3] = (Math.random() - 0.5) * 1500;
+                positions[i3 + 1] = (Math.random() - 0.5) * 800;
+                positions[i3 + 2] = (Math.random() - 0.5) * 100;
+
+                originalPositions.push({
+                    x: positions[i3],
+                    y: positions[i3 + 1],
+                    z: positions[i3 + 2]
+                });
+
+                // Initial color (neon blue)
+                const color = new THREE.Color(CONFIG.colors.neonBlue);
+                colors[i3] = color.r;
+                colors[i3 + 1] = color.g;
+                colors[i3 + 2] = color.b;
+
+                sizes[i] = CONFIG.particleSize;
+            }
+
+            particleGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            particleGeometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+            particleGeometry.setAttribute('size', new THREE.BufferAttribute(sizes, 1));
+
+            // Custom shader material for glowing particles
+            particleMaterial = new THREE.ShaderMaterial({
+                uniforms: {
+                    pointSize: { value: CONFIG.particleSize * window.devicePixelRatio }
+                },
+                vertexShader: `
+                    attribute float size;
+                    attribute vec3 color;
+                    varying vec3 vColor;
+
+                    void main() {
+                        vColor = color;
+                        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+                        gl_PointSize = size * (400.0 / -mvPosition.z);
+                        gl_Position = projectionMatrix * mvPosition;
+                    }
+                `,
+                fragmentShader: `
+                    varying vec3 vColor;
+
+                    void main() {
+                        float dist = length(gl_PointCoord - vec2(0.5));
+                        if (dist > 0.5) discard;
+
+                        float alpha = 1.0 - smoothstep(0.15, 0.5, dist);
+                        float glow = exp(-dist * 2.5);
+
+                        vec3 finalColor = vColor * (2.0 + glow * 1.5);
+                        gl_FragColor = vec4(finalColor, alpha);
+                    }
+                `,
+                transparent: true,
+                blending: THREE.AdditiveBlending,
+                depthWrite: false
+            });
+
+            particles = new THREE.Points(particleGeometry, particleMaterial);
+            scene.add(particles);
+
+            // Set initial text
+            updateTargetPositions(CONFIG.texts[1]);
+        }
+
+        // ============================================
+        // UPDATE TARGET POSITIONS FROM TEXT
+        // ============================================
+        function updateTargetPositions(text) {
+            const coords = getTextCoordinates(text);
+            targetPositions = [];
+
+            if (coords.length === 0) {
+                console.warn('No coordinates generated for text:', text);
+                // Fallback - create a simple grid
+                for (let i = 0; i < CONFIG.particleCount; i++) {
+                    targetPositions.push({
+                        x: (Math.random() - 0.5) * 600,
+                        y: (Math.random() - 0.5) * 200,
+                        z: (Math.random() - 0.5) * 30
+                    });
+                }
+                return;
+            }
+
+            // Distribute particles across the text coordinates
+            for (let i = 0; i < CONFIG.particleCount; i++) {
+                if (i < coords.length) {
+                    // Direct mapping for particles that fit
+                    targetPositions.push({
+                        x: coords[i].x,
+                        y: coords[i].y,
+                        z: coords[i].z
+                    });
+                } else {
+                    // For extra particles, randomly pick a text coordinate and add small offset
+                    const randomCoord = coords[Math.floor(Math.random() * coords.length)];
+                    targetPositions.push({
+                        x: randomCoord.x + (Math.random() - 0.5) * 4,
+                        y: randomCoord.y + (Math.random() - 0.5) * 4,
+                        z: (Math.random() - 0.5) * 8
+                    });
+                }
+            }
+
+            console.log(`Updated ${targetPositions.length} target positions for "${text}"`);
+        }
+
+        // ============================================
+        // UPDATE PARTICLE COLORS
+        // ============================================
+        function updateParticleColors(newColor) {
+            const colors = particleGeometry.attributes.color.array;
+            const color = new THREE.Color(newColor);
+
+            for (let i = 0; i < CONFIG.particleCount; i++) {
+                const i3 = i * 3;
+                colors[i3] = color.r;
+                colors[i3 + 1] = color.g;
+                colors[i3 + 2] = color.b;
+            }
+
+            particleGeometry.attributes.color.needsUpdate = true;
+        }
+
+        // ============================================
+        // MEDIAPIPE HANDS SETUP
+        // ============================================
+        async function initMediaPipe() {
+            const video = document.getElementById('webcam');
+
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    video: {
+                        width: { ideal: 1920 },
+                        height: { ideal: 1080 },
+                        facingMode: 'user'
+                    }
+                });
+                video.srcObject = stream;
+
+                hands = new Hands({
+                    locateFile: (file) => {
+                        return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+                    }
+                });
+
+                hands.setOptions({
+                    maxNumHands: 2,
+                    modelComplexity: 1,
+                    minDetectionConfidence: 0.7,
+                    minTrackingConfidence: 0.5
+                });
+
+                hands.onResults(onHandResults);
+
+                const camera = new Camera(video, {
+                    onFrame: async () => {
+                        await hands.send({ image: video });
+                    },
+                    width: 1280,
+                    height: 720
+                });
+
+                camera.start();
+
+                // Hide loading screen
+                document.getElementById('loading').style.display = 'none';
+
+            } catch (error) {
+                console.error('Error accessing webcam:', error);
+                document.getElementById('loading').innerHTML = `
+                    <h1>CAMERA ERROR</h1>
+                    <p>Please allow camera access to use this application.</p>
+                `;
+            }
+        }
+
+        // ============================================
+        // COUNT EXTENDED FINGERS
+        // ============================================
+        function countExtendedFingers(landmarks, isLeftHand) {
+            let count = 0;
+
+            // Calculate hand orientation based on wrist and middle finger base
+            const wrist = landmarks[0];
+            const middleBase = landmarks[9];
+
+            // Thumb detection - compare tip to IP joint
+            // For thumb, we check if tip is further from palm center than IP joint
+            const thumbTip = landmarks[4];
+            const thumbIP = landmarks[3];
+            const thumbMCP = landmarks[2];
+
+            // Calculate distance from thumb tip to palm vs thumb IP to palm
+            const palmCenter = landmarks[9];
+            const thumbTipDist = Math.sqrt(
+                Math.pow(thumbTip.x - palmCenter.x, 2) +
+                Math.pow(thumbTip.y - palmCenter.y, 2)
+            );
+            const thumbIPDist = Math.sqrt(
+                Math.pow(thumbIP.x - palmCenter.x, 2) +
+                Math.pow(thumbIP.y - palmCenter.y, 2)
+            );
+
+            // Thumb is extended if tip is further from palm than IP joint
+            if (thumbTipDist > thumbIPDist * 1.1) count++;
+
+            // For other fingers, check if fingertip is above (lower y) the PIP joint
+            // Also add check for MCP to handle curled fingers
+
+            // Index finger (landmarks 5-8: MCP, PIP, DIP, TIP)
+            const indexTip = landmarks[8];
+            const indexPIP = landmarks[6];
+            const indexMCP = landmarks[5];
+            if (indexTip.y < indexPIP.y && indexTip.y < indexMCP.y) count++;
+
+            // Middle finger (landmarks 9-12)
+            const middleTip = landmarks[12];
+            const middlePIP = landmarks[10];
+            const middleMCP = landmarks[9];
+            if (middleTip.y < middlePIP.y && middleTip.y < middleMCP.y) count++;
+
+            // Ring finger (landmarks 13-16)
+            const ringTip = landmarks[16];
+            const ringPIP = landmarks[14];
+            const ringMCP = landmarks[13];
+            if (ringTip.y < ringPIP.y && ringTip.y < ringMCP.y) count++;
+
+            // Pinky (landmarks 17-20)
+            const pinkyTip = landmarks[20];
+            const pinkyPIP = landmarks[18];
+            const pinkyMCP = landmarks[17];
+            if (pinkyTip.y < pinkyPIP.y && pinkyTip.y < pinkyMCP.y) count++;
+
+            return count;
+        }
+
+        // ============================================
+        // HAND DETECTION RESULTS
+        // ============================================
+        function onHandResults(results) {
+            leftHandData = null;
+            rightHandData = null;
+
+            if (results.multiHandLandmarks && results.multiHandedness) {
+                for (let i = 0; i < results.multiHandLandmarks.length; i++) {
+                    const landmarks = results.multiHandLandmarks[i];
+                    const handedness = results.multiHandedness[i];
+
+                    // MediaPipe returns mirrored labels, so we swap them
+                    const isLeftHand = handedness.label === 'Right';
+
+                    const handData = {
+                        landmarks: landmarks,
+                        fingerCount: countExtendedFingers(landmarks, isLeftHand),
+                        indexTip: landmarks[8],
+                        palmCenter: landmarks[9],
+                        wrist: landmarks[0]
+                    };
+
+                    if (isLeftHand) {
+                        leftHandData = handData;
+                    } else {
+                        rightHandData = handData;
+                    }
+                }
+            }
+
+            processHandInput();
+        }
+
+        // ============================================
+        // PROCESS HAND INPUT
+        // ============================================
+        function processHandInput() {
+            // Update HUD
+            updateHUD();
+
+            // Left hand - text/color switching
+            if (leftHandData) {
+                const fingers = leftHandData.fingerCount;
+
+                if (fingers === 5) {
+                    isCatchMode = true;
+                } else {
+                    isCatchMode = false;
+
+                    if (fingers >= 1 && fingers <= 4) {
+                        const newText = CONFIG.texts[fingers];
+                        const colorMap = {
+                            1: CONFIG.colors.neonBlue,
+                            2: CONFIG.colors.neonYellow,
+                            3: CONFIG.colors.neonPink,
+                            4: CONFIG.colors.neonGreen
+                        };
+                        const newColor = colorMap[fingers];
+
+                        if (newText !== currentText) {
+                            currentText = newText;
+                            currentColor = newColor;
+                            updateTargetPositions(newText);
+                            updateParticleColors(newColor);
+                        }
+                    }
+                }
+            } else {
+                isCatchMode = false;
+            }
+
+            // Right hand - nebula mode
+            if (rightHandData) {
+                isNebulaMode = rightHandData.fingerCount === 5;
+            } else {
+                isNebulaMode = false;
+            }
+
+            // Dual hand combo - basketball mode
+            isBasketballMode = isCatchMode && isNebulaMode;
+
+
+            // Generate basketball positions if needed
+            if (isBasketballMode && leftHandData) {
+                const palmX = (0.5 - leftHandData.palmCenter.x) * window.innerWidth;
+                const palmY = (0.5 - leftHandData.palmCenter.y) * window.innerHeight;
+
+                basketballPositions = fibonacciSphere(CONFIG.particleCount, 100);
+
+                // Offset to palm position
+                for (let pos of basketballPositions) {
+                    pos.x += palmX;
+                    pos.y += palmY;
+                }
+
+                // Set basketball color
+                updateParticleColors(CONFIG.colors.orange);
+            }
+        }
+
+        // ============================================
+        // UPDATE HUD
+        // ============================================
+        function updateHUD() {
+            const leftStatus = leftHandData
+                ? `LEFT HAND: ${leftHandData.fingerCount} FINGER${leftHandData.fingerCount !== 1 ? 'S' : ''}`
+                : 'LEFT HAND: --';
+
+            const rightStatus = rightHandData
+                ? `RIGHT HAND: ${rightHandData.fingerCount} FINGER${rightHandData.fingerCount !== 1 ? 'S' : ''}`
+                : 'RIGHT HAND: --';
+
+            document.getElementById('hud-left-hand').textContent = leftStatus;
+            document.getElementById('hud-right-hand').textContent = rightStatus;
+        }
+
+        // ============================================
+        // ANIMATION LOOP
+        // ============================================
+        function animate() {
+            requestAnimationFrame(animate);
+
+            // Calculate FPS
+            frameCount++;
+            const currentTime = performance.now();
+            if (currentTime - lastTime >= 1000) {
+                fps = frameCount;
+                frameCount = 0;
+                lastTime = currentTime;
+                document.getElementById('hud-fps').textContent = `FPS: ${fps}`;
+            }
+
+            // Update particles
+            updateParticles();
+
+            renderer.render(scene, camera);
+        }
+
+        // ============================================
+        // UPDATE PARTICLES
+        // ============================================
+        function updateParticles() {
+            const positions = particleGeometry.attributes.position.array;
+            const time = clock.getElapsedTime();
+
+            // Get right hand index finger position for interaction
+            let interactX = null, interactY = null;
+            if (rightHandData && !isNebulaMode) {
+                interactX = (0.5 - rightHandData.indexTip.x) * window.innerWidth;
+                interactY = (0.5 - rightHandData.indexTip.y) * window.innerHeight;
+            }
+
+            for (let i = 0; i < CONFIG.particleCount; i++) {
+                const i3 = i * 3;
+
+                let targetX, targetY, targetZ;
+
+                if (isBasketballMode) {
+                    // Basketball mode - rotating sphere
+                    basketballRotation += 0.001;
+                    const pos = basketballPositions[i];
+
+                    // Rotate around Y axis
+                    const cos = Math.cos(basketballRotation);
+                    const sin = Math.sin(basketballRotation);
+
+                    targetX = pos.x * cos - pos.z * sin;
+                    targetZ = pos.x * sin + pos.z * cos;
+
+                    // Bouncing trajectory
+                    targetY = pos.y + Math.sin(time * 8 + i * 0.01) * 20;
+
+                } else if (isNebulaMode) {
+                    // Nebula mode - scattered with ripple effect
+                    targetX = nebulaPositions[i].x;
+                    targetY = nebulaPositions[i].y;
+                    targetZ = nebulaPositions[i].z;
+
+                    // Water ripple effect if right hand is moving
+                    if (rightHandData) {
+                        const rippleX = (0.5 - rightHandData.indexTip.x) * window.innerWidth;
+                        const rippleY = (0.5 - rightHandData.indexTip.y) * window.innerHeight;
+                        const dist = Math.sqrt(
+                            Math.pow(positions[i3] - rippleX, 2) +
+                            Math.pow(positions[i3 + 1] - rippleY, 2)
+                        );
+
+                        if (dist < 300) {
+                            const ripple = Math.sin(dist * 0.05 - time * 5) * 30 * (1 - dist / 300);
+                            targetZ += ripple;
+                        }
+                    }
+
+                } else {
+                    // Normal text mode
+                    targetX = targetPositions[i]?.x || 0;
+                    targetY = targetPositions[i]?.y || 0;
+                    targetZ = targetPositions[i]?.z || 0;
+                }
+
+                // Lerp to target
+                positions[i3] += (targetX - positions[i3]) * CONFIG.lerpFactor;
+                positions[i3 + 1] += (targetY - positions[i3 + 1]) * CONFIG.lerpFactor;
+                positions[i3 + 2] += (targetZ - positions[i3 + 2]) * CONFIG.lerpFactor;
+
+                // Right hand scatter interaction (only in text mode)
+                if (interactX !== null && !isBasketballMode && !isNebulaMode) {
+                    const dx = positions[i3] - interactX;
+                    const dy = positions[i3 + 1] - interactY;
+                    const dist = Math.sqrt(dx * dx + dy * dy);
+
+                    if (dist < CONFIG.repulsionRadius && dist > 0) {
+                        const force = (CONFIG.repulsionRadius - dist) / CONFIG.repulsionRadius;
+                        const repulsion = force * force * CONFIG.repulsionForce * 50;
+
+                        // Pure planar repulsion (XY only, no Z)
+                        positions[i3] += (dx / dist) * repulsion;
+                        positions[i3 + 1] += (dy / dist) * repulsion;
+                    }
+                }
+            }
+
+            particleGeometry.attributes.position.needsUpdate = true;
+        }
+
+        // ============================================
+        // WINDOW RESIZE HANDLER
+        // ============================================
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+
+            // Regenerate text positions for new size
+            if (!isBasketballMode && !isNebulaMode) {
+                updateTargetPositions(currentText);
+            }
+
+            // Regenerate nebula positions
+            nebulaPositions = generateNebulaPositions();
+        }
+
+        // ============================================
+        // WAIT FOR FONT TO LOAD
+        // ============================================
+        async function waitForFont() {
+            // Try to load fonts
+            try {
+                await document.fonts.load('bold 75px Orbitron');
+                console.log('Orbitron font loaded');
+                await document.fonts.load('bold 75px "Noto Sans Devanagari"');
+                console.log('Noto Sans Devanagari font loaded');
+                await document.fonts.load('bold 75px "Noto Sans Kannada"');
+                console.log('Noto Sans Kannada font loaded');
+            } catch (e) {
+                console.log('Font load failed, using fallback');
+            }
+            // Small delay to ensure font is ready
+            await new Promise(resolve => setTimeout(resolve, 100));
+        }
+
+        // ============================================
+        // INITIALIZE APPLICATION
+        // ============================================
+        async function init() {
+            // Wait for font first
+            await waitForFont();
+
+            initThree();
+
+            // Re-generate text after font is definitely loaded
+            setTimeout(() => {
+                updateTargetPositions(currentText);
+            }, 500);
+
+            await initMediaPipe();
+            animate();
+        }
+
+        // Start the application
+        init();
+    </script>
+</body>
+</html>
